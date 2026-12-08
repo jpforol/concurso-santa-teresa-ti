@@ -1,9 +1,167 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Cada usuário autenticado só pode ler e escrever os seus próprios dados de estudo
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/concursos
+    // Document ID: {concursoId} — strictly one of:
+    //   - 'santa-teresa-ti-2026' (Analista de TI — Concurso Santa Teresa/ES)
+    //   - 'santa-teresa-as-2026' (Assistente Social — Concurso Santa Teresa/ES)
+    //
+    // Note: The parent document users/{userId} is not created by the client.
+    // Ownership is enforced strictly via the {userId} path parameter matching
+    // request.auth.uid.
+    //
+    // Fields (exact set required on both create and update):
+    //   - payload: map (required) — study tracker state with only allowed optional keys:
+    //       * theme: string ('dark' | 'light')
+    //       * activeTab: string ('dashboard' | 'cronograma' | 'edital' | 'simulados' | 'guia')
+    //       * selectedWeek: null | string (max 20 chars, e.g., 'S0'..'S9')
+    //       * milestones: map (max 50 entries)
+    //       * blocks: map (max 300 entries)
+    //       * dayMinutes: map (max 150 entries)
+    //       * topics: map (max 200 entries)
+    //       * simulados: list (max 100 items)
+    //       * errors: list (max 500 items)
+    //       * examChecklist: map (max 50 entries)
+    //       * titles: map (only keys 'esp', 'mes', 'doc'; numbers 0..10)
+    //       * _updatedAt: number (0 <= value < 4102444800000, epoch ms)
+    //   - updatedAtMs: number (required, > 0 and < 4102444800000) — client epoch ms
+    //   - updatedAt: timestamp (required, == request.time via serverTimestamp())
+    //   - appId: string (required, immutable, must equal {concursoId})
+    //
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the target userId path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that the document contains all required top-level fields
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed top-level fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate that a list is a list within a maximum size
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate that a map is a map within a maximum number of keys
+    function isValidBoundedMap(mapVal, maxSize) {
+      return mapVal is map && mapVal.size() <= maxSize;
+    }
+
+    // Restrict concursoId strictly to the two known apps sharing this Firebase project
+    function isValidConcursoId(concursoId) {
+      return concursoId in ['santa-teresa-ti-2026', 'santa-teresa-as-2026'];
+    }
+
+    // ===============================================================
+    // Domain Validators (called on BOTH create and update)
+    // ===============================================================
+
+    // Validate the optional titles score object inside payload
+    function isValidTitles(titles) {
+      return titles is map &&
+             titles.keys().hasOnly(['esp', 'mes', 'doc']) &&
+             (!('esp' in titles) || (titles.esp is number && titles.esp >= 0 && titles.esp <= 10)) &&
+             (!('mes' in titles) || (titles.mes is number && titles.mes >= 0 && titles.mes <= 10)) &&
+             (!('doc' in titles) || (titles.doc is number && titles.doc >= 0 && titles.doc <= 10));
+    }
+
+    // Validate the study panel payload map and its bounded optional fields
+    function isValidPayload(payload) {
+      return payload is map &&
+             payload.keys().hasOnly([
+               'theme',
+               'activeTab',
+               'selectedWeek',
+               'milestones',
+               'blocks',
+               'dayMinutes',
+               'topics',
+               'simulados',
+               'errors',
+               'examChecklist',
+               'titles',
+               '_updatedAt'
+             ]) &&
+             (!('theme' in payload) || (payload.theme is string && payload.theme in ['dark', 'light'])) &&
+             (!('activeTab' in payload) || (payload.activeTab is string && payload.activeTab in ['dashboard', 'cronograma', 'edital', 'simulados', 'guia'])) &&
+             (!('selectedWeek' in payload) || payload.selectedWeek == null || (payload.selectedWeek is string && payload.selectedWeek.size() <= 20)) &&
+             (!('milestones' in payload) || isValidBoundedMap(payload.milestones, 50)) &&
+             (!('blocks' in payload) || isValidBoundedMap(payload.blocks, 300)) &&
+             (!('dayMinutes' in payload) || isValidBoundedMap(payload.dayMinutes, 150)) &&
+             (!('topics' in payload) || isValidBoundedMap(payload.topics, 200)) &&
+             (!('simulados' in payload) || isValidList(payload.simulados, 100)) &&
+             (!('errors' in payload) || isValidList(payload.errors, 500)) &&
+             (!('examChecklist' in payload) || isValidBoundedMap(payload.examChecklist, 50)) &&
+             (!('titles' in payload) || isValidTitles(payload.titles)) &&
+             (!('_updatedAt' in payload) || (payload._updatedAt is number && payload._updatedAt >= 0 && payload._updatedAt < 4102444800000));
+    }
+
+    // Validate the full concurso sync document
+    function isValidConcursoState(data, concursoId) {
+      return hasRequiredFields(['payload', 'updatedAtMs', 'updatedAt', 'appId']) &&
+             hasOnlyAllowedFields(['payload', 'updatedAtMs', 'updatedAt', 'appId']) &&
+             data.appId is string &&
+             data.appId == concursoId &&
+             data.updatedAtMs is number &&
+             data.updatedAtMs > 0 &&
+             data.updatedAtMs < 4102444800000 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time &&
+             isValidPayload(data.payload);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /users/{userId}/concursos/{concursoId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      // Authenticated owner can read their own allowed concurso document
+      allow read: if isOwner(userId) && isValidConcursoId(concursoId);
+
+      // Authenticated owner can create their own allowed concurso document with valid schema
+      allow create: if isOwner(userId) &&
+                       isValidConcursoId(concursoId) &&
+                       isValidConcursoState(request.resource.data, concursoId);
+
+      // Authenticated owner can update their own allowed concurso document with valid schema
+      // and immutable appId
+      allow update: if isOwner(userId) &&
+                       isValidConcursoId(concursoId) &&
+                       areImmutableFieldsUnchanged(['appId']) &&
+                       isValidConcursoState(request.resource.data, concursoId);
+
+      // Client does not use deleteDoc (progress reset overwrites state via setDoc)
+      allow delete: if false;
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

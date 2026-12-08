@@ -1,0 +1,19 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Concursos Santa Teresa ES",
+        "supportEmail": "jpforol@gmail.com",
+        "authorizedRedirectUris": [
+          "https://concursos-santa-teresa.firebaseapp.com/__/auth/handler",
+          "https://jpforol.github.io",
+          "http://localhost:8080",
+          "http://localhost:8081"
+        ]
+      }
+    }
+  }
+}
