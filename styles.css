@@ -959,6 +959,58 @@ tr:hover td {
   transform: translateY(0);
 }
 
+/* Cloud Sync & Auth */
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.auth-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+}
+
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  display: inline-block;
+}
+
+.sync-dot.synced { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.sync-dot.saving { background: var(--warn); }
+.sync-dot.error { background: var(--danger); }
+
+.textarea {
+  width: 100%;
+  min-height: 128px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  outline: none;
+}
+
+.textarea:focus {
+  border-color: var(--primary);
+}
+
 .footer {
   max-width: 1240px;
   margin: 0 auto;

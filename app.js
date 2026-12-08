@@ -48,13 +48,30 @@
 
   let state = loadState();
 
-  function saveState() {
+  function saveState(skipCloud) {
     try {
+      if (!skipCloud) {
+        state._updatedAt = Date.now();
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (!skipCloud && window.CLOUD_SYNC) {
+        window.CLOUD_SYNC.schedulePush(state);
+      }
     } catch (err) {
       console.error('Erro ao salvar no localStorage:', err);
     }
   }
+
+  window.__GET_STUDY_STATE = () => state;
+  window.__APPLY_REMOTE_STATE = remotePayload => {
+    if (!remotePayload || typeof remotePayload !== 'object') return;
+    const prevTab = state.activeTab;
+    state = Object.assign(defaultState(), remotePayload);
+    if (prevTab) state.activeTab = prevTab;
+    saveState(true);
+    applyTheme();
+    renderAll();
+  };
 
   // Toast helper
   let toastTimer = null;
@@ -913,8 +930,115 @@
     renderTimerDisplay();
   });
 
+  // Cloud Auth UI & Firebase Setup Modal
+  const fbModal = document.getElementById('fb-modal');
+  const openFbModal = () => fbModal && fbModal.classList.add('open');
+  const closeFbModal = () => fbModal && fbModal.classList.remove('open');
+
+  function parseFirebaseConfigInput(rawText) {
+    const trimmed = rawText.trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      const match = trimmed.match(/\{[\s\S]*\}/);
+      if (!match) return null;
+      const jsonLike = match[0]
+        .replace(/(['"])?([a-zA-Z0-9_]+)(['"])?\s*:/g, '"$2":')
+        .replace(/'/g, '"')
+        .replace(/,\s*}/g, '}');
+      return JSON.parse(jsonLike);
+    }
+  }
+
+  function renderAuthArea(status, detail, user) {
+    const area = document.getElementById('auth-area');
+    if (!area) return;
+
+    if (user) {
+      const firstName = (user.displayName || user.email || 'Usuário').split(' ')[0];
+      const dotClass = status === 'synced' ? 'synced' : (status === 'saving' || status === 'syncing') ? 'saving' : status === 'error' ? 'error' : '';
+      const label = status === 'synced' ? 'Sincronizado' : (status === 'saving' || status === 'syncing') ? 'Salvando...' : status === 'error' ? 'Erro sync' : 'Online';
+      area.innerHTML = `
+        <span class="auth-chip" title="${escapeHTML(detail || user.email || '')}">
+          ${user.photoURL ? `<img class="auth-avatar" src="${escapeHTML(user.photoURL)}" alt="" referrerpolicy="no-referrer" />` : ''}
+          <span>${escapeHTML(firstName)}</span>
+          <span class="sync-dot ${dotClass}"></span>
+          <span style="font-size:11.5px; color:var(--text-muted);">${label}</span>
+        </span>
+        <button class="btn btn-sm" id="btn-google-logout" title="Desconectar conta Google">Sair</button>
+      `;
+      const logoutBtn = document.getElementById('btn-google-logout');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', async () => {
+          if (window.CLOUD_SYNC) {
+            await window.CLOUD_SYNC.logout();
+            showToast('Desconectado. Modo local ativo.');
+          }
+        });
+      }
+      return;
+    }
+
+    area.innerHTML = `<button class="btn btn-primary" id="btn-google-login" title="Entrar com Google para sincronizar automaticamente entre PC e celular">☁ Entrar com Google</button>`;
+    const loginBtn = document.getElementById('btn-google-login');
+    if (loginBtn) {
+      loginBtn.addEventListener('click', async () => {
+        if (!window.CLOUD_SYNC) {
+          showToast('Abra via GitHub Pages ou servidor HTTP local para usar Login Google.');
+          return;
+        }
+        if (!window.CLOUD_SYNC.isConfigured()) {
+          openFbModal();
+          return;
+        }
+        const res = await window.CLOUD_SYNC.loginWithGoogle();
+        if (!res.ok) {
+          if (res.reason === 'unconfigured') openFbModal();
+          else if (res.reason !== 'auth/popup-closed-by-user') {
+            showToast(`Não foi possível entrar (${res.reason}).`);
+          }
+        }
+      });
+    }
+  }
+
+  window.addEventListener('cloud-sync-status', e => {
+    const { status, detail, user } = e.detail || {};
+    renderAuthArea(status, detail, user);
+  });
+
+  const btnOpenFb = document.getElementById('btn-open-fb-setup');
+  const btnCloseFb = document.getElementById('btn-close-fb');
+  const btnFbSave = document.getElementById('btn-fb-save');
+  const btnFbClear = document.getElementById('btn-fb-clear');
+
+  if (btnOpenFb) btnOpenFb.addEventListener('click', openFbModal);
+  if (btnCloseFb) btnCloseFb.addEventListener('click', closeFbModal);
+  if (fbModal) fbModal.addEventListener('click', e => { if (e.target === fbModal) closeFbModal(); });
+  if (btnFbSave) {
+    btnFbSave.addEventListener('click', () => {
+      try {
+        const cfg = parseFirebaseConfigInput(document.getElementById('fb-config-input').value);
+        if (!cfg || !cfg.apiKey || !cfg.authDomain || !cfg.projectId) {
+          showToast('Cole um firebaseConfig válido com apiKey, authDomain e projectId.');
+          return;
+        }
+        if (window.CLOUD_SYNC) window.CLOUD_SYNC.saveRuntimeConfig(cfg);
+      } catch {
+        showToast('Formato inválido. Copie o bloco { apiKey: ... } do Firebase Console.');
+      }
+    });
+  }
+  if (btnFbClear) {
+    btnFbClear.addEventListener('click', () => {
+      if (window.CLOUD_SYNC) window.CLOUD_SYNC.clearRuntimeConfig();
+    });
+  }
+
   // Init
   applyTheme();
+  renderAuthArea('signed-out', '', null);
   updateCountdown();
   setInterval(updateCountdown, 30000);
   renderTimerDisplay();
